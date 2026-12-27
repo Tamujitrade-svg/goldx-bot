@@ -1,4 +1,67 @@
-# GoldX Pro Bot — Macro Trading AI for XAU/USD
+# GoldX Bot — règle « cassure de la zone d'Asie » sur l'or (XAU/USD)
+
+> ⚠️ Version de test. À utiliser **en compte démo uniquement** tant que la démo
+> n'a pas confirmé le test. Un résultat passé ne garantit pas un résultat futur.
+
+## La règle (heures de Guyane)
+
+1. De 21 h à 4 h : on note le plus haut et le plus bas de l'or (séance d'Asie).
+2. De 4 h à 13 h : on attend une bougie de 15 min qui clôture au-dessus du plus haut
+   (achat) ou sous le plus bas (vente).
+3. Le trade n'est pris que dans le sens de la tendance de fond.
+4. Stop au milieu de la zone d'Asie. Objectif à 3 fois le risque.
+5. Sortie à 17 h au plus tard. Un seul trade par jour.
+
+Le code de la règle est dans `core/asia_breakout.py`.
+
+## Résultat du test (2025 + 2026, bougies 15 min, 1 $ de frais par trade)
+
+| | |
+|---|---|
+| Trades | 249 (environ 10 par mois) |
+| Gagnants | 48 % |
+| Gain total | +49,0 fois la mise risquée |
+| Pire passage à vide | −9,4 fois la mise |
+| Mois gagnants | 17 sur 24 |
+| Pertes de suite | 6 au maximum |
+
+Limites : prix d'un fournisseur de données (pas du courtier), les ventes font
+l'essentiel du gain (l'or a baissé en 2026), six mois sur 24 sont perdants.
+
+Refaire le test sur ses propres prix :
+
+```bash
+python backtest.py prix.csv --cost 1.0
+```
+
+(CSV de bougies 15 min, colonnes `time,open,high,low,close`, `time` en UTC.)
+
+## Lancer le robot (Windows + MetaTrader 5)
+
+```bash
+pip install -r requirements.txt
+cp .env.example .env        # puis remplir MT5_LOGIN / MT5_PASSWORD / MT5_SERVER (compte DÉMO)
+python main.py              # tourne en continu, vérifie la règle chaque minute
+```
+
+- `AUTO_TRADE=false` (par défaut) : le robot n'ouvre rien, il envoie seulement l'alerte.
+- `AUTO_TRADE=true` : le robot passe l'ordre sur le compte MT5 connecté.
+- `MAX_RISK_PERCENT=1.0` : part du compte risquée par trade.
+- Sans connexion MT5, le robot refuse de tourner : il n'invente plus de prix
+  (sauf `python main.py --demo`).
+
+## Corrections apportées à l'ancienne version
+
+- Les ventes étaient impossibles (erreur de calcul du score) : corrigé.
+- Prix fictifs utilisés sans prévenir quand MT5 était absent : supprimé hors démo.
+- Les unités 1 h / 4 h / jour lisaient en réalité du 15 min : corrigé.
+- Heures du serveur MT5 ramenées en UTC (`MT5_SERVER_UTC_OFFSET`).
+- Objectif n°2 de la fiche setup parfois du mauvais côté du prix : corrigé.
+
+---
+
+# Ancienne notice (assistant 4 piliers — commandes Telegram toujours disponibles)
+
 
 Automated trading system that analyzes gold (XAU/USD) across **4 pillars**:
 

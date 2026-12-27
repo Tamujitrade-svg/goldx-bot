@@ -81,8 +81,10 @@ class ScoringEngine:
     ) -> GlobalScore:
 
         # ── Weighted average ───────────────────────────────────────────
+        # Technical score is a signal *strength*; convert to a bullishness score
+        tech_bull = 100.0 - technical.score if technical.direction == "SELL" else technical.score
         global_score = (
-            technical.score * SCORE_WEIGHT_TECHNICAL
+            tech_bull * SCORE_WEIGHT_TECHNICAL
             + fundamental.score * SCORE_WEIGHT_FUNDAMENTAL
             + geopolitical.score * SCORE_WEIGHT_GEOPOLITICAL
             + news.score * SCORE_WEIGHT_NEWS
@@ -112,7 +114,7 @@ class ScoringEngine:
         # ── Trade validity ─────────────────────────────────────────────
         trade_valid = (
             direction != "NEUTRAL"
-            and global_score >= MIN_SCORE_TO_TRADE
+            and self.signal_strength(global_score, direction) >= MIN_SCORE_TO_TRADE
             and alignment >= 2
         )
 
@@ -146,6 +148,11 @@ class ScoringEngine:
         return result
 
     # ── Helpers ────────────────────────────────────────────────────────
+
+    @staticmethod
+    def signal_strength(global_score: float, direction: Direction) -> float:
+        """Strength 0-100 of the signal in its own direction (SELL: 100 - score)."""
+        return 100.0 - global_score if direction == "SELL" else global_score
 
     def _determine_direction(
         self,
@@ -213,11 +220,14 @@ class ScoringEngine:
         if alignment < 2 and direction != "NEUTRAL":
             notes.append(f"⚠️ Faible alignement ({alignment}/4) — signal peu fiable")
 
-        if score >= 80:
+        strength = self.signal_strength(score, direction)
+        if direction == "NEUTRAL":
+            pass
+        elif strength >= 80:
             notes.append("💪 Signal très fort — tous feux verts")
-        elif score >= 70:
+        elif strength >= 70:
             notes.append("✅ Signal solide")
-        elif score >= MIN_SCORE_TO_TRADE:
+        elif strength >= MIN_SCORE_TO_TRADE:
             notes.append("Signal modéré — seuil minimum atteint")
 
         return notes

@@ -85,8 +85,9 @@ class MTFResult:
 class MTFAnalyzer:
     """Multi-timeframe confluence analysis."""
 
-    def __init__(self) -> None:
-        self._price_feed = PriceFeed()
+    def __init__(self, price_feed: PriceFeed | None = None) -> None:
+        # Share the bot's (connected) price feed; a fresh one would never be connected
+        self._price_feed = price_feed or PriceFeed()
         self._tech = TechnicalAnalyzer()
 
     def analyze(self, symbol: str = SYMBOL, use_mock: bool = False) -> MTFResult:

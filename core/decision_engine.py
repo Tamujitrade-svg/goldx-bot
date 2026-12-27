@@ -80,7 +80,7 @@ class DecisionEngine:
         # ── Score threshold checks ─────────────────────────────────────
         if score.direction == "BUY" and score.global_score >= SCORE_BUY_MIN and score.trade_valid:
             action: Action = "BUY"
-        elif score.direction == "SELL" and score.global_score >= SCORE_SELL_MIN and score.trade_valid:
+        elif score.direction == "SELL" and (100.0 - score.global_score) >= SCORE_SELL_MIN and score.trade_valid:
             action = "SELL"
         else:
             reason = self._no_trade_reason(score)
@@ -174,8 +174,9 @@ class DecisionEngine:
         return round(lot, 2)
 
     def _no_trade_reason(self, score: GlobalScore) -> str:
-        if score.global_score < MIN_SCORE_TO_TRADE:
-            return f"Score insuffisant ({score.global_score:.0f} < {MIN_SCORE_TO_TRADE})"
+        strength = 100.0 - score.global_score if score.direction == "SELL" else score.global_score
+        if score.direction != "NEUTRAL" and strength < MIN_SCORE_TO_TRADE:
+            return f"Signal {score.direction} trop faible (force {strength:.0f} < {MIN_SCORE_TO_TRADE})"
         if score.direction == "NEUTRAL":
             return "Direction neutre — pas de consensus entre les piliers"
         if score.pillar_alignment < 2:

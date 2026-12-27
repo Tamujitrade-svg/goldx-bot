@@ -36,6 +36,7 @@ except ImportError:
     pass
 
 OrderType = Literal["BUY", "SELL"]
+MAGIC = 202501  # identifiant des ordres passés par le robot
 
 
 @dataclass
@@ -136,7 +137,7 @@ class MT5Executor:
             "sl": decision.stop_loss,
             "tp": decision.take_profit,
             "deviation": 20,
-            "magic": 202501,
+            "magic": MAGIC,
             "comment": f"GoldX-{decision.global_score:.0f}",
             "type_time": mt5.ORDER_TIME_GTC,  # type: ignore[name-defined]
             "type_filling": mt5.ORDER_FILLING_IOC,  # type: ignore[name-defined]
@@ -206,7 +207,7 @@ class MT5Executor:
             "position": ticket,
             "price": price,
             "deviation": 20,
-            "magic": 202501,
+            "magic": MAGIC,
             "comment": "GoldX-close",
             "type_time": mt5.ORDER_TIME_GTC,  # type: ignore[name-defined]
             "type_filling": mt5.ORDER_FILLING_IOC,  # type: ignore[name-defined]
@@ -218,6 +219,17 @@ class MT5Executor:
         else:
             logger.error("Close failed: retcode={}", result.retcode)
         return success
+
+    def close_bot_positions(self) -> int:
+        """Ferme les positions ouvertes PAR LE ROBOT (pas les trades manuels). Renvoie le nombre fermé."""
+        if not MT5_AVAILABLE or not AUTO_TRADE:
+            return 0
+        positions = mt5.positions_get(symbol=SYMBOL) or []  # type: ignore[name-defined]
+        closed = 0
+        for p in positions:
+            if p.magic == MAGIC and self.close_position(p.ticket):
+                closed += 1
+        return closed
 
     def get_daily_stats(self) -> dict:
         today = date.today()

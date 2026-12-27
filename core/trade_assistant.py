@@ -147,22 +147,31 @@ class TradeAssistant:
             tp3 = current_price - sl_dist * 3.0
 
         # Override with market structure levels if available
+        structure_tp = 0.0
         if market_structure:
             if direction == "BUY" and market_structure.nearest_support > 0:
-                stop_loss = market_structure.nearest_support - atr * 0.5
-                tp2 = market_structure.nearest_resistance
+                if market_structure.nearest_support < current_price:
+                    stop_loss = market_structure.nearest_support - atr * 0.5
+                structure_tp = market_structure.nearest_resistance
             elif direction == "SELL" and market_structure.nearest_resistance > 0:
-                stop_loss = market_structure.nearest_resistance + atr * 0.5
-                tp2 = market_structure.nearest_support
+                if market_structure.nearest_resistance > current_price:
+                    stop_loss = market_structure.nearest_resistance + atr * 0.5
+                structure_tp = market_structure.nearest_support
 
         # Recalculate tp1, tp3 from adjusted SL
         sl_distance = abs(current_price - stop_loss)
         if direction == "BUY":
             tp1 = current_price + sl_distance * 1.5
+            tp2 = current_price + sl_distance * 2.0
             tp3 = current_price + sl_distance * 3.0
+            if tp1 < structure_tp < tp3:
+                tp2 = structure_tp
         else:
             tp1 = current_price - sl_distance * 1.5
+            tp2 = current_price - sl_distance * 2.0
             tp3 = current_price - sl_distance * 3.0
+            if tp3 < structure_tp < tp1:
+                tp2 = structure_tp
 
         # ── Position size ─────────────────────────────────────────────
         risk_amount = account_balance * MAX_RISK_PERCENT / 100

@@ -18,6 +18,8 @@ Run modes:
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import time
 from datetime import datetime
 from typing import Optional
@@ -26,7 +28,7 @@ import pytz
 import schedule
 
 from utils.logger import logger
-from config import SYMBOL, AUTO_TRADE
+from config import SYMBOL, AUTO_TRADE, MAX_RISK_PERCENT
 
 # ── Data Sources ─────────────────────────────────────────────────────────────
 from data.price_feed import PriceFeed
@@ -49,6 +51,7 @@ from core.trade_assistant import TradeAssistant
 # ── Decision ──────────────────────────────────────────────────────────────────
 from core.scoring_engine import ScoringEngine, GlobalScore
 from core.decision_engine import DecisionEngine, TradeDecision
+from core.asia_breakout import EXIT_H, TP_R, latest_signal, lot_size
 
 # ── Output ────────────────────────────────────────────────────────────────────
 from bot import alerts
@@ -80,7 +83,7 @@ class GoldXBot:
         self.news_analyzer = NewsAnalyzer()
 
         # ── Assistant Layer ──────────────────────────────────────────────
-        self.mtf = MTFAnalyzer()
+        self.mtf = MTFAnalyzer(price_feed=self.price_feed)
         self.market_structure_analyzer = MarketStructureAnalyzer()
         self.checklist = TradeChecklist()
         self.assistant = TradeAssistant()
@@ -119,6 +122,7 @@ class GoldXBot:
             return
 
         if mode == "demo":
+            self.price_feed.allow_mock = True
             self._run_demo()
             return
 
@@ -139,13 +143,13 @@ class GoldXBot:
 
     def _setup_schedule(self) -> None:
         """Configure recurring analysis jobs."""
-        # Full analysis every 15 minutes
-        schedule.every(15).minutes.do(self._run_cycle)
+        # Vérification de la règle chaque minute (le signal naît à la clôture d'une bougie 15 min)
+        schedule.every(1).minutes.do(self._run_cycle)
         # Daily briefing at 07:00 UTC
         schedule.every().day.at("07:00").do(self._send_daily_briefing)
         # Calendar check every hour
         schedule.every().hour.do(self._check_upcoming_news)
-        logger.info("Scheduler configured: analysis every 15m, briefing at 07:00 UTC.")
+        logger.info("Scheduler configured: rule check every minute, briefing at 07:00 UTC.")
 
     def _run_scheduler_loop(self) -> None:
         logger.info("Scheduler loop running...")
@@ -158,71 +162,81 @@ class GoldXBot:
     # ── Core Analysis Cycle ───────────────────────────────────────────────
 
     def _run_cycle(self) -> None:
-        """Full pipeline: data → analysis → decision → execute → alert."""
-        logger.info("─── Starting analysis cycle ───")
+        """Règle « zone d'Asie » : sortie de 20:00 UTC → signal → ordre → alerte."""
         try:
-            # ── 1. Check for news blackout ────────────────────────────
-            is_blackout, blackout_event = self.calendar_feed.is_news_blackout()
-            if is_blackout and blackout_event:
-                msg = alerts.format_news_blackout(blackout_event)
-                self.telegram.send_message(msg)
-                logger.warning("News blackout — cycle skipped: {}", blackout_event.name)
+            now = datetime.now(tz=UTC)
+
+            # ── 1. Sortie forcée en fin de journée (20:00 UTC = 17 h Guyane) ──
+            if now.hour >= int(EXIT_H):
+                closed = self.executor.close_bot_positions()
+                if closed:
+                    self.telegram.send_message(f"⏹ Sortie de fin de journée : {closed} position(s) fermée(s).")
                 return
 
-            # ── 2. Fetch price data ───────────────────────────────────
-            df = self.price_feed.get_ohlcv(symbol=SYMBOL, timeframe="M15", bars=300)
-            current_price = self.price_feed.get_current_price(SYMBOL) or float(df["close"].iloc[-1])
-            account = self.price_feed.get_account_info()
+            # ── 2. Bougies 15 min clôturées (vrais prix uniquement) ───────────
+            bars = self.price_feed.get_closed_m15(SYMBOL)
+            setup, state = latest_signal(bars)
+            if setup is None:
+                logger.info("Zone d'Asie — {}", state)
+                return
 
-            # ── 3. Fetch news + tweets ────────────────────────────────
-            articles = self.news_feed.fetch_all(hours_back=6)
-            if not articles:
-                articles = self.news_feed.mock_articles()
-            tweets = self.twitter_feed.fetch_all_monitored()
+            # ── 3. Un seul trade par jour ─────────────────────────────────────
+            day = setup.signal_time.strftime("%Y-%m-%d")
+            if self._load_last_trade_day() == day:
+                return
 
-            # ── 4. Run 4-pillar analysis ──────────────────────────────
-            tech_result = self.technical.analyze(df)
-            fund_result = self.fundamental.analyze()
-            geo_result = self.geopolitical.analyze(articles)
-            news_result = self.news_analyzer.analyze(articles, tweets)
-
-            # ── 5. Global scoring ─────────────────────────────────────
-            score = self.scoring.compute(tech_result, fund_result, geo_result, news_result)
-            logger.info("\n{}", score)
-
-            # ── 6. Decision ───────────────────────────────────────────
-            decision = self.decision.decide(
-                score=score,
-                current_price=current_price,
-                account_balance=account["balance"],
-                is_news_blackout=is_blackout,
+            # ── 4. Niveaux et taille de position ──────────────────────────────
+            price = self.price_feed.get_current_price(SYMBOL) or setup.signal_close
+            stop, target = setup.levels(price)
+            balance = self.price_feed.get_account_info()["balance"]
+            decision = TradeDecision(
+                action=setup.side,
+                entry_price=round(price, 2),
+                stop_loss=round(stop, 2),
+                take_profit=round(target, 2),
+                lot_size=lot_size(balance, MAX_RISK_PERCENT, setup.sl_distance),
+                risk_reward=TP_R,
+                confidence="REGLE",
+                reason=f"Cassure zone d'Asie {setup.asia_low:.2f}–{setup.asia_high:.2f} dans le sens de la tendance",
             )
+            self._save_last_trade_day(day)
 
-            # ── 7. Execute (if AUTO_TRADE and valid) ───────────────────
-            if decision.is_tradeable and AUTO_TRADE:
-                trade_result = self.executor.execute(decision)
-                logger.info("Execution: {}", trade_result)
+            # ── 5. Ordre (réel si AUTO_TRADE=true, sinon simulation) ──────────
+            trade_result = self.executor.execute(decision)
+            logger.info("Execution: {}", trade_result)
 
-            # ── 8. Alert ──────────────────────────────────────────────
-            should_alert = self._should_send_alert(score, decision)
-            if should_alert:
-                msg = alerts.format_signal(
-                    decision=decision,
-                    score=score,
-                    current_price=current_price,
-                    llm_summary=news_result.llm_summary,
-                    geo_summary=geo_result.llm_summary,
-                )
-                self.telegram.send_message(msg)
-                self._last_signal_score = score.global_score
-                self._last_signal_direction = score.direction
-                self._signal_count_today += 1
-                logger.info("Signal sent to Telegram.")
-            else:
-                logger.info("No alert triggered (score={:.1f} dir={}).", score.global_score, score.direction)
+            # ── 6. Alerte ─────────────────────────────────────────────────────
+            sens = "ACHAT" if setup.side == "BUY" else "VENTE"
+            self.telegram.send_message(
+                f"🏆 GOLDX — {sens} {SYMBOL}\n"
+                f"Entrée : {decision.entry_price:.2f}\n"
+                f"Stop : {decision.stop_loss:.2f}\n"
+                f"Objectif : {decision.take_profit:.2f} (3x le risque)\n"
+                f"Lots : {decision.lot_size:.2f} (risque {MAX_RISK_PERCENT:g} % du compte)\n"
+                f"Zone d'Asie : {setup.asia_low:.2f} – {setup.asia_high:.2f}\n"
+                f"Sortie au plus tard à 20:00 UTC (17 h Guyane)\n"
+                f"{trade_result}"
+            )
+            self._signal_count_today += 1
 
         except Exception as exc:
             logger.exception("Analysis cycle error: {}", exc)
+
+    # ── Mémoire du dernier jour tradé (survit à un redémarrage) ───────────
+
+    _STATE_FILE = "logs/state.json"
+
+    def _load_last_trade_day(self) -> str:
+        try:
+            with open(self._STATE_FILE, encoding="utf-8") as fh:
+                return json.load(fh).get("last_trade_day", "")
+        except (OSError, ValueError):
+            return ""
+
+    def _save_last_trade_day(self, day: str) -> None:
+        os.makedirs(os.path.dirname(self._STATE_FILE), exist_ok=True)
+        with open(self._STATE_FILE, "w", encoding="utf-8") as fh:
+            json.dump({"last_trade_day": day}, fh)
 
     def _should_send_alert(self, score: GlobalScore, decision: TradeDecision) -> bool:
         """Only send if signal is meaningfully different from last one."""

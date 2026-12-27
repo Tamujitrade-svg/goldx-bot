@@ -17,6 +17,8 @@ MT5_LOGIN: int = int(os.getenv("MT5_LOGIN", "0"))
 MT5_PASSWORD: str = os.getenv("MT5_PASSWORD", "")
 MT5_SERVER: str = os.getenv("MT5_SERVER", "MetaQuotes-Demo")
 MT5_PATH: str = os.getenv("MT5_PATH", "")
+# Décalage horaire du serveur MT5 par rapport à l'UTC, en heures ("auto" = détection)
+MT5_SERVER_UTC_OFFSET: str = os.getenv("MT5_SERVER_UTC_OFFSET", "auto")
 
 # ─── APIs ─────────────────────────────────────────────────────────────────────
 NEWS_API_KEY: str = os.getenv("NEWS_API_KEY", "")
